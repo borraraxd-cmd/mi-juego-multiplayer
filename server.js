@@ -4,8 +4,28 @@ const http = require('http');
 const WebSocket = require('ws');
 const PORT = process.env.PORT || 8080, PUBN = 12;
 const server = http.createServer((q, r) => { r.writeHead(200, { 'Content-Type': 'text/plain' }); r.end('Super Bear History server OK'); });
-const wss = new WebSocket.Server({ server, maxPayload: 16 * 1024 });
+const wss = new WebSocket.Server({ server, maxPayload: 96 * 1024 });
 const rooms = new Map();
+const fs = require('fs'), path = require('path');
+// ---- Comunidad: mods y niveles subidos por los jugadores (se guardan en community.json)
+const CFILE = path.join(__dirname, 'community.json');
+let comm = { mod: [], level: [] };
+try { const o = JSON.parse(fs.readFileSync(CFILE, 'utf8')); if (o && Array.isArray(o.mod) && Array.isArray(o.level)) comm = o; } catch (e) {}
+let csT = 0; const csave = () => { clearTimeout(csT); csT = setTimeout(() => { try { fs.writeFileSync(CFILE, JSON.stringify(comm)); } catch (e) {} }, 800); };
+function commMsg(c, d) {
+  const k = d.k === 'level' ? 'level' : 'mod', A = comm[k];
+  if (d.t === 'cl') { c.tx({ t: 'cl', k, items: A.slice(-100).reverse().map(q => ({ id: q.id, n: q.n, b: q.b, d: q.d, ts: q.ts })) }); }
+  else if (d.t === 'cg') { const q = A.find(x => x.id === d.id); if (q) { q.d++; csave(); c.tx({ t: 'cg', k, id: q.id, data: q.data }); } else c.tx({ t: 'cg', k, id: d.id, m: 'No existe' }); }
+  else if (d.t === 'cu') {
+    c.up = (c.up | 0) + 1; if (c.up > 4) return c.tx({ t: 'cu', ok: 0, m: 'Demasiadas subidas seguidas' });
+    const data = typeof d.data === 'string' ? d.data : ''; if (!data || data.length > 80000) return c.tx({ t: 'cu', ok: 0, m: 'Archivo demasiado grande o vacío' });
+    if (k === 'mod') { try { const j = JSON.parse(data); if (!j || typeof j !== 'object') throw 0; } catch (e) { return c.tx({ t: 'cu', ok: 0, m: 'Datos no válidos' }); } }
+    else { try { const j = JSON.parse(Buffer.from(data, 'base64').toString('utf8')); if (!j || typeof j !== 'object') throw 0; } catch (e) { return c.tx({ t: 'cu', ok: 0, m: 'Datos no válidos' }); } }
+    const q = { id: Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), n: String(d.n || 'Sin nombre').slice(0, 24), b: String(d.b || 'Anónimo').slice(0, 16), d: 0, ts: Date.now(), data };
+    A.push(q); if (A.length > 200) A.shift(); csave(); c.tx({ t: 'cu', ok: 1, id: q.id });
+  }
+}
+
 const LK = (c, d) => { c.fur = d.fur | 0; c.furC = String(d.furC || '#ffffff').slice(0, 9); c.cc = String(d.cc || '#e53935').slice(0, 9); c.w = Array.isArray(d.w) ? d.w.slice(0, 12).map(String) : []; c.eyes = d.eyes | 0; };
 const st = H => { const o = { t: 'room', code: H.code, host: 1, lv: H.lv, opt: H.opt, pub: H.pub ? 1 : 0, players: [...H.pl.values()].map(c => ({ id: c.id, pid: '', name: c.name, col: c.col, ready: c.ready, fur: c.fur, furC: c.furC, cc: c.cc, w: c.w, eyes: c.eyes })) }; H.pl.forEach(c => c.tx(o)); };
 function hm(H, c, d) {
@@ -34,6 +54,7 @@ wss.on('connection', ws => {
   ws.on('message', raw => {
     let d; try { d = JSON.parse(raw); } catch (e) { return; }
     if (!d || typeof d !== 'object') return;
+    if (d.t === 'cl' || d.t === 'cg' || d.t === 'cu') return commMsg(c, d);
     if (d.t === 'list') { const a = []; for (let i = 0; i < PUBN; i++) { const r = rooms.get('pub' + i); if (r) a.push({ slot: i, n: r.pl.size, host: (r.pl.get(1) || {}).name || 'Baaren', go: r.go }); } return c.tx({ t: 'list', rooms: a }); }
     if (d.t === 'create' && !H) {
       let code = '';
